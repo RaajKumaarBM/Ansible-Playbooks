@@ -1,0 +1,263 @@
+---
+
+#################################################################################################
+# Playbook Name : ORT_OS_Sanity_Check.yml							#
+# ORT           : Operational Readiness Test							#
+# Purpose       : Performs an Operational Readiness Test (ORT) by collecting and validating	#
+#                 critical operating system parameters from Linux servers. Gathers system,	#
+#                 network, service, time synchronization, repository, and patch information,	#
+#                 and generates a consolidated CSV report for audit, compliance, and		#
+#                 pre- and post-change validation.						#
+# Supports      : RHEL, SUSE, and Ubuntu distributions.						#
+# Execution     : Intended for PRE & POST validation and periodic execution via Ansible.	#
+# Created By    : bmraajkumaar@gmail.com							#
+#################################################################################################
+
+
+- hosts: target
+  name: Playbook for Fetching a parameter
+  connection: ssh
+  become: yes
+  become_method: sudo
+  become_user: root
+
+  tasks:
+
+   - name: Check for server date
+     shell: date
+     register: date
+     ignore_errors: yes
+
+   - name: Fetching kernel
+     shell: uname -r
+     register: vm_kernel
+     ignore_errors: yes
+
+   - name: Fetching CPU count
+     shell: nproc
+     register: vm_cpu
+     ignore_errors: yes
+
+   - name: Fetching RAM
+     shell: free -g | grep "Mem:" | awk '{print$2}'
+     register: vm_ram
+     ignore_errors: yes
+
+   - name: Fetching Swap
+     shell: free -g | grep "Swap:" | awk '{print$2}'
+     register: vm_swap
+     ignore_errors: yes
+
+   - name: Fetching Root FS utilization
+     shell: df -h / | awk 'NR==2 {print "Total: "$2 " & Usage: "$5}'
+     register: root_fs
+     ignore_errors: yes
+
+   - name: DNS Reverse Lookup
+     shell: nslookup `hostname -i` | grep -i Name | awk '{print$4}'
+     register: dns_reverse_lookup
+     ignore_errors: yes
+
+   - name: Fetching Lookup Name
+     shell: nslookup `hostname` | grep -i Address | tail -n 1 | awk '{print$2}'
+     register: dns_lookup
+     ignore_errors: yes
+
+   - name: Fetching uptime
+     shell: uptime | cut -d, -f1
+     register: vm_uptime
+     ignore_errors: yes
+
+   - name: Fetching OS Flavour
+     shell: grep PRETTY /etc/os-release | cut -d'"' -f2
+     register: vm_flavour
+     ignore_errors: yes
+
+   - name: Fetching Auditd service status
+     shell: systemctl status auditd |grep "Active:" | awk '{print$2,$3}'
+     register: auditd_status
+     ignore_errors: yes
+
+   - name: Fetching Rsyslog service status
+     shell: systemctl status rsyslog |grep "Active:" | awk '{print$2,$3}'
+     register: rsyslog_status
+     ignore_errors: yes
+
+   - name: Fetching Chronyd service status
+     shell: systemctl status chronyd |grep "Active:" | awk '{print$2,$3}'
+     register: chronyd_status
+     ignore_errors: yes
+
+   - name: Fetching SSHD service status
+     shell: systemctl status sshd |grep "Active:" | awk '{print$2,$3}'
+     register: sshd_status
+     ignore_errors: yes
+
+   - name: Fetching Time Sync
+     shell: timedatectl |grep -i synchronized | cut -d":" -f2 | cut -d " " -f2
+     register: vm_time_sync
+     ignore_errors: yes
+
+   - name: Get the IP from hostname -i
+     shell: hostname -i
+     register: hostname_ip
+     ignore_errors: yes
+
+   - name: Set comparison result
+     set_fact:
+       ip_comparison_result: "{{ 'Default IP Matched' if ansible_default_ipv4.address == hostname_ip.stdout.strip() else 'Default IP Mismatched' }}"
+
+
+   - name: Refresh the Zypper cache
+     zypper:
+       update_cache: yes
+     register: zypper_result
+     ignore_errors: yes
+     when: ansible_distribution == "SLES"
+
+   - name: Print success or failure for Zypper refresh
+     set_fact:
+       repo_check: "Successful!"
+     when: zypper_result.rc == 0
+
+   - name: Print failure message for Zypper refresh
+     set_fact:
+       repo_check: "Not Successful!"
+     when: zypper_result.rc != 0
+
+   - name: Refresh the DNF cache
+     dnf:
+       update_cache: yes
+     register: dnf_result
+     ignore_errors: yes
+     when: ansible_distribution == "RedHat" and ansible_distribution_major_version | int >= 8
+
+   - name: Print success or failure for DNF refresh
+     set_fact:
+       repo_check: "Successful!"
+     when: dnf_result.rc == 0
+
+   - name: Print failure message for DNF refresh
+     set_fact:
+       repo_check: "Not Successful!"
+     when: dnf_result.rc != 0
+
+   - name: Refresh the YUM cache
+     yum:
+       update_cache: yes
+     register: yum_result
+     ignore_errors: yes
+     when: ansible_distribution == "RedHat" and ansible_distribution_major_version | int < 8
+
+   - name: Print success or failure for YUM refresh
+     set_fact:
+       repo_check: "Successful!"
+     when: yum_result.rc == 0
+
+   - name: Print failure message for YUM refresh
+     set_fact:
+       repo_check: "Not Successful!"
+     when: yum_result.rc != 0
+
+   - name: Refresh the APT cache
+     apt:
+       update_cache: yes
+     register: apt_result
+     ignore_errors: yes
+     when: ansible_distribution == "Ubuntu"
+
+   - name: Print success or failure for APT refresh
+     set_fact:
+       repo_check: "Successful!"
+     when: apt_result.rc == 0
+
+   - name: Print failure message for APT refresh
+     set_fact:
+       repo_check: "Not Successful!"
+     when: apt_result.rc != 0
+
+   - name: Fetching Available Patch count
+     shell: zypper patch-check | grep Found | cut -d " " -f2
+     register: patches_count
+     ignore_errors: yes
+     when: ansible_distribution == "SLES"
+
+   - name: Fetching Available Patch count in RHEL
+     shell: yum list updates | awk 'NR>2 {count++} END {print count}'
+     register: patches_count
+     ignore_errors: yes
+     when: ansible_distribution == "RedHat" and ansible_distribution_major_version | int < 8
+
+   - name: Fetching Available Patch count in RHEL
+     shell: dnf list updates | awk 'NR>2 {count++} END {print count}'
+     register: patches_count
+     ignore_errors: yes
+     when: ansible_distribution == "RedHat" and ansible_distribution_major_version | int >= 8
+
+   - name: Fetching Available Patch count in RHEL
+     shell: apt list --upgradable 2> /dev/null | wc -l
+     register: patches_count
+     ignore_errors: yes
+     when: ansible_distribution == "Ubuntu"
+
+
+   - name: Creating individual report with details for specific server
+     copy:
+       dest: /tmp/report.txt
+       content: >
+         {{ ansible_hostname }},{{ ansible_fqdn }},{{ ansible_default_ipv4.address }},{{ vm_date }},{{ vm_kernel.stdout }},{{ vm_cpu.stdout }},{{ vm_ram.stdout }},{{ vm_swap.stdout }},{{ dns_reverse_lookup.stdout }},{{ dns_lookup.stdout }},{{ vm_uptime.stdout }},{{ vm_flavour.stdout }},{{ auditd_status.stdout }},{{ rsyslog_status.stdout }},{{ chronyd_status.stdout }},{{ sshd_status.stdout }},{{ vm_time_sync.stdout }},{{ ip_comparison_result }},{{ repo_check.stdout }},{{ patches_count.stdout }}
+
+
+
+   - name: Gathering reports from all target servers to the Controller node
+     fetch:
+       src: /tmp/report.txt
+       dest: /tmp/{{ ansible_hostname }}_report.txt
+       flat: yes
+
+   - name: Delete individual report file from the target nodes
+     file:
+       path: "{{ item }}"
+       state: absent
+     with_items:
+       - /tmp/report.txt
+
+- hosts: localhost
+  become: yes
+  become_method: sudo
+  become_user: root
+  name: Fetching the final report in CSV format
+  tasks:
+  - name: Delete old file
+    file:
+      path: /tmp/ORT_Report.csv
+      state: absent
+
+  - name: Making Final Report in CSV format
+    shell:  cat /tmp/*_report.txt  >> /tmp/ORT_Report.csv
+
+  - name:  Making Final Report in CSV format
+    lineinfile:
+      path: /tmp/ORT_Report.csv
+      line: 'Hostname,Private_IP,FQDN,date,vm_kernel,vm_cpu,vm_ram,vm_swap,dns_reverse_lookup,dns_lookup,vm_uptime,vm_flavour,auditd_status,rsyslog_status,chronyd_status,sshd_status,vm_time_sync,repo_check,patches_count'
+      insertbefore: BOF
+
+
+  - name: Find unwanted files from /tmp
+    find:
+      paths: /tmp/
+      patterns: "*_report.txt"
+    register: files_to_delete
+
+  - name: Delete above found files
+    file:
+      path: "{{ item.path }}"
+      state: absent
+    with_items: "{{ files_to_delete.files }}"
+
+#  - name: Sending mail with ORT Report
+#    mail:
+#     host: localhost
+#     to: raaj.kumaar.b.m@accenture.com
+#     subject: ORT Report
+#     attach: "/tmp/ORT_Report.csv"
